@@ -478,6 +478,6 @@ def create_app(settings, store=None, verifier=None, upstream=None, clock=time.ti
         return {"audit": store.list_audit(min(max(1, limit), 500))}
 
     from demo import register_demo          # public website demo (see demo.py)
-    register_demo(app, settings, upstream, client_ip, clock)
+    register_demo(app, settings, upstream, client_ip, clock, admin_only=admin_only)
 
     return app

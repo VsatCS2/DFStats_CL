@@ -91,7 +91,12 @@ def summarize(info, career):
     }
 
 
-def register_demo(app, settings, upstream, client_ip, clock=time.time):
+COUNTERS = ("requests", "ok", "cached", "not_found", "no_stats", "bad_name",
+            "limit_hit", "busy", "errors")
+KEEP_DAYS = 30
+
+
+def register_demo(app, settings, upstream, client_ip, clock=time.time, admin_only=None):
     enabled = os.environ.get("DEMO_ENABLED", "1") not in ("0", "false", "no")
     per_ip = int(os.environ.get("DEMO_PER_IP", "3"))
     max_tries = int(os.environ.get("DEMO_MAX_TRIES", "8"))
@@ -102,6 +107,35 @@ def register_demo(app, settings, upstream, client_ip, clock=time.time):
     salt = secrets.token_hex(8)
     state = {"day": "", "ips": {}, "global": 0}
     cache = {}                                    # name -> (time, summary)
+    # Counts only (no names, no addresses). Kept in memory for KEEP_DAYS days; each finished
+    # day is also written to the logs as one "demo-stats" line, so it survives a restart there.
+    hist = {}                                     # day -> {counter: n}
+    seen = {"tried": set(), "ok": set(), "limited": set()}   # hashed visitors, today only
+    started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock()))
+
+    def bump(key):                                # caller holds the lock, after roll()
+        hist.setdefault(state["day"], dict.fromkeys(COUNTERS, 0))[key] += 1
+
+    def finish_day():
+        d = state["day"]
+        if not d:
+            return
+        h = hist.setdefault(d, dict.fromkeys(COUNTERS, 0))
+        h.update(visitors=len(seen["tried"]), visitors_ok=len(seen["ok"]),
+                 visitors_limited=len(seen["limited"]), upstream_searches=state["global"])
+        log.info("demo-stats %s", json.dumps(dict(day=d, **h), sort_keys=True))
+        for old in sorted(hist)[:-KEEP_DAYS]:
+            hist.pop(old, None)
+        for s in seen.values():
+            s.clear()
+
+    def note(key, ip=None):
+        """Count an outcome that is only known after the upstream call."""
+        with lock:
+            roll()
+            bump(key)
+            if key == "ok" and ip:
+                seen["ok"].add(ip)
 
     def day():
         return time.strftime("%Y-%m-%d", time.gmtime(clock()))
@@ -109,6 +143,7 @@ def register_demo(app, settings, upstream, client_ip, clock=time.time):
     def roll():
         d = day()
         if state["day"] != d:
+            finish_day()
             state.update(day=d, ips={}, **{"global": 0})
             cache.clear()
 
@@ -156,22 +191,32 @@ def register_demo(app, settings, upstream, client_ip, clock=time.time):
             roll()
             rec = state["ips"].setdefault(ip, {"ok": 0, "tries": 0})
             left = per_ip - rec["ok"]
+            bump("requests")
+            seen["tried"].add(ip)
             if left <= 0 or rec["tries"] >= max_tries:
+                bump("limit_hit")
+                seen["limited"].add(ip)
                 return err(request, 429, "limit", 0)
             if not NAME_RE.match(name):
+                bump("bad_name")
                 return err(request, 400, "bad_name", left)     # free: never reaches the API
             rec["tries"] += 1
             hit = cache.get(name.lower())
             if hit and clock() - hit[0] < 1800:
                 rec["ok"] += 1
+                bump("ok")
+                bump("cached")
+                seen["ok"].add(ip)
                 return reply(request, 200, {"ok": True, "player": hit[1], "cached": True},
                              per_ip - rec["ok"])
             if not upstream:
                 rec["tries"] -= 1
                 log.error("demo: no upstream configured (set PLAYERAPI_URL and PLAYERAPI_SECRET)")
+                bump("errors")
                 return err(request, 503, "unavailable", left)
             if state["global"] >= daily_cap:
                 rec["tries"] -= 1
+                bump("busy")
                 return err(request, 503, "busy", left)
             state["global"] += 1
 
@@ -180,8 +225,10 @@ def register_demo(app, settings, upstream, client_ip, clock=time.time):
             players = (payload or {}).get("player_info") if status == 200 and _ok(payload) else None
             if status != 200:
                 log.error("demo: /player/search returned HTTP %s: %s", status, json.dumps(payload)[:300])
+                note("errors")
                 return err(request, 502, "unavailable", left)
             if not players:
+                note("not_found")
                 return err(request, 404, "not_found", left)
             info = next((p for p in players
                          if str(p.get("nick_name") or "").lower() == name.lower()), players[0])
@@ -195,10 +242,12 @@ def register_demo(app, settings, upstream, client_ip, clock=time.time):
                     break
         except (httpx.HTTPError, ValueError, AttributeError, TypeError) as exc:
             log.exception("demo: upstream call failed (%s)", type(exc).__name__)
+            note("errors")
             return err(request, 502, "unavailable", left)
 
         if career is None:
             log.warning("demo: found player %s but no career stats", pid)
+            note("no_stats")
             return err(request, 404, "no_stats", left)
         player = summarize(info, career)
         with lock:
@@ -208,4 +257,22 @@ def register_demo(app, settings, upstream, client_ip, clock=time.time):
             if len(cache) > 1000:
                 cache.clear()
             left = per_ip - rec["ok"]
+            bump("ok")
+            seen["ok"].add(ip)
         return reply(request, 200, {"ok": True, "player": player}, left)
+
+    if admin_only is not None:
+        @app.get("/admin/api/demo-stats", dependencies=admin_only)
+        def demo_stats():
+            """Daily totals for the website's Try it lookup (counts only)."""
+            with lock:
+                roll()
+                zero = dict.fromkeys(COUNTERS, 0)
+                today = dict(hist.get(state["day"], zero), day=state["day"],
+                             visitors=len(seen["tried"]), visitors_ok=len(seen["ok"]),
+                             visitors_limited=len(seen["limited"]),
+                             upstream_searches=state["global"])
+                days = [dict(hist[d], day=d) for d in sorted(hist, reverse=True) if d != state["day"]]
+            return {"enabled": enabled, "since": started, "today": today, "days": days,
+                    "limits": {"per_visitor": per_ip, "max_attempts": max_tries, "daily_cap": daily_cap},
+                    "note": "Counts are kept in memory and reset when the service restarts; each finished day is also logged as a 'demo-stats' line."}

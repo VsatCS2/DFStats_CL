@@ -86,6 +86,10 @@
   </section>
   <section id="tab-overview" hidden>
     <div class="cards" id="cards"></div>
+    <h2>Website "Try it" lookup</h2>
+    <div class="cards" id="demoCards"></div>
+    <div id="demoNote" class="muted"></div>
+    <table><thead><tr><th>Day (UTC)</th><th>Lookups shown</th><th>Visitors</th><th>Hit the limit</th><th>Not found</th><th>Errors</th></tr></thead><tbody id="demoBody"></tbody></table>
     <h2>Usage today</h2><div id="usage" class="muted"></div>
     <h2>Recent admin actions</h2>
     <table><thead><tr><th>When</th><th>Action</th><th>Target</th><th>Details</th></tr></thead><tbody id="auditBody"></tbody></table>
@@ -233,6 +237,15 @@
       const s = await api('GET', '/stats'), a = await api('GET', '/audit?limit=50'), c = s.counts;
       $('cards').replaceChildren(...[['Users', c.users], ['Pro', c.pro], ['Suspended', c.banned], ['New (7 days)', c.signups_7d], ['Active (24 h)', c.active_24h],
         ['Upstream calls today', s.global_used + (s.global_cap ? ' / ' + s.global_cap : '')]].map(([k, v]) => el('div', { class: 'card' }, el('b', {}, String(v)), el('span', {}, k))));
+      try {
+        const d = await api('GET', '/demo-stats'), td = d.today;
+        $('demoCards').replaceChildren(...[['Lookups today', td.ok], ['Visitors today', td.visitors], ['Hit the limit', td.visitors_limited], ['Not found', td.not_found],
+          ['Errors', td.errors + td.no_stats], ['API calls today', td.upstream_searches + ' / ' + d.limits.daily_cap]].map(([k, v]) => el('div', { class: 'card' }, el('b', {}, String(v)), el('span', {}, k))));
+        $('demoNote').textContent = (d.enabled ? '' : 'The demo is switched off. ') + d.note;
+        const db = $('demoBody'); db.replaceChildren();
+        if (!d.days.length) db.append(el('tr', {}, el('td', { colspan: 6, class: 'empty' }, 'No finished days yet.')));
+        for (const r of d.days) db.append(el('tr', {}, el('td', {}, r.day), el('td', {}, String(r.ok)), el('td', {}, String(r.visitors)), el('td', {}, String(r.visitors_limited)), el('td', {}, String(r.not_found)), el('td', {}, String(r.errors + r.no_stats))));
+      } catch (e) { $('demoNote').textContent = 'Demo stats unavailable: ' + e.message; }
       const u = Object.entries(s.usage_today); $('usage').textContent = u.length ? u.map(([k, v]) => k + ': ' + v).join('   ') : 'No usage recorded yet today.';
       $('env').textContent = 'store: ' + s.store + '  auth: ' + s.auth;
       const body = $('auditBody'); body.replaceChildren();
