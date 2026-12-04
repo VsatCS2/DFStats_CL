@@ -32,6 +32,24 @@ def _clean_feature(f):
     return out
 
 
+def _install_summary(rows):
+    """Totals for the admin page, from rows of (first_seen, last_seen, version)."""
+    now = datetime.now(timezone.utc)
+    cut = lambda days: (now - timedelta(days=days)).isoformat()
+    last = lambda r: r.get("last_seen") or ""
+    versions = {}
+    for r in rows:
+        if last(r) >= cut(30):
+            versions[r.get("version") or "?"] = versions.get(r.get("version") or "?", 0) + 1
+    return dict(
+        total=len(rows),
+        active_24h=sum(1 for r in rows if last(r) >= cut(1)),
+        active_7d=sum(1 for r in rows if last(r) >= cut(7)),
+        active_30d=sum(1 for r in rows if last(r) >= cut(30)),
+        new_7d=sum(1 for r in rows if (r.get("first_seen") or "") >= cut(7)),
+        versions=dict(sorted(versions.items(), key=lambda kv: -kv[1])))
+
+
 # ======================================================================
 class MemoryStore:
     name = "memory"
@@ -39,6 +57,7 @@ class MemoryStore:
     def __init__(self):
         self._lock = threading.RLock()
         self.profiles, self.features, self.usage, self.audit = {}, {}, {}, []
+        self.installs = {}
 
     # ---- profiles
     def get_profile(self, uid):
@@ -144,6 +163,24 @@ class MemoryStore:
             for uid, feature, n in rows:
                 k = (day, uid, feature)
                 self.usage[k] = self.usage.get(k, 0) + n
+
+    # ---- installs (anonymous app pings: scrambled id, version, dates; nothing else)
+    def record_install(self, sid, version):
+        now = iso_now()
+        with self._lock:
+            r = self.installs.get(sid)
+            if r is None:
+                self.installs[sid] = dict(id=sid, first_seen=now, last_seen=now,
+                                          version=version, active_days=1)
+            else:
+                if r["last_seen"][:10] != now[:10]:
+                    r["active_days"] += 1
+                r["last_seen"], r["version"] = now, version
+
+    def install_counts(self):
+        with self._lock:
+            rows = [dict(r) for r in self.installs.values()]
+        return _install_summary(rows)
 
     # ---- audit
     def log_audit(self, actor, action, target="", detail=None):
@@ -299,6 +336,15 @@ class SupabaseStore:
         payload = [dict(user_id=u, feature=f, calls=n) for u, f, n in rows if n]
         if payload:
             self._req("POST", "/rest/v1/rpc/add_usage", json={"p_day": day, "p_rows": payload})
+
+    # ---- installs
+    def record_install(self, sid, version):
+        self._req("POST", "/rest/v1/rpc/record_install", json={"p_id": sid, "p_version": version})
+
+    def install_counts(self):
+        rows = self._req("GET", "/rest/v1/installs",
+                         {"select": "first_seen,last_seen,version", "limit": 200000}).json()
+        return _install_summary(rows)
 
     # ---- audit
     def log_audit(self, actor, action, target="", detail=None):

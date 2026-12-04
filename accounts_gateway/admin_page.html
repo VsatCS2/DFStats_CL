@@ -86,6 +86,9 @@
   </section>
   <section id="tab-overview" hidden>
     <div class="cards" id="cards"></div>
+    <h2>App users (signed in to the game)</h2>
+    <div class="cards" id="instCards"></div>
+    <div id="instNote" class="muted"></div>
     <h2>Website "Try it" lookup</h2>
     <div class="cards" id="demoCards"></div>
     <div id="demoNote" class="muted"></div>
@@ -235,8 +238,13 @@
   async function loadOverview() {
     try {
       const s = await api('GET', '/stats'), a = await api('GET', '/audit?limit=50'), c = s.counts;
-      $('cards').replaceChildren(...[['Users', c.users], ['Pro', c.pro], ['Suspended', c.banned], ['New (7 days)', c.signups_7d], ['Active (24 h)', c.active_24h],
+      $('cards').replaceChildren(...[['Discord accounts', c.users], ['Pro', c.pro], ['Suspended', c.banned], ['New (7 days)', c.signups_7d], ['Active (24 h)', c.active_24h],
         ['Upstream calls today', s.global_used + (s.global_cap ? ' / ' + s.global_cap : '')]].map(([k, v]) => el('div', { class: 'card' }, el('b', {}, String(v)), el('span', {}, k))));
+      const ins = s.installs;
+      if (ins) {
+        $('instCards').replaceChildren(...[['All app users', ins.total], ['Active (24 h)', ins.active_24h], ['Active (7 days)', ins.active_7d], ['Active (30 days)', ins.active_30d], ['New (7 days)', ins.new_7d]].map(([k, v]) => el('div', { class: 'card' }, el('b', {}, String(v)), el('span', {}, k))));
+        const v = Object.entries(ins.versions); $('instNote').textContent = (v.length ? 'Versions in use (30 days): ' + v.map(([k, n]) => k + ' x' + n).join(', ') + '. ' : '') + 'Anonymous: counted from a scrambled id, no names. Only people who have not turned the ping off are counted.';
+      } else { $('instCards').replaceChildren(); $('instNote').textContent = 'App user counts need the "installs" table: run the updated supabase_schema.sql in Supabase.'; }
       try {
         const d = await api('GET', '/demo-stats'), td = d.today;
         $('demoCards').replaceChildren(...[['Lookups today', td.ok], ['Visitors today', td.visitors], ['Hit the limit', td.visitors_limited], ['Not found', td.not_found],

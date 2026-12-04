@@ -469,7 +469,12 @@ def create_app(settings, store=None, verifier=None, upstream=None, clock=time.ti
     @app.get("/admin/api/stats", dependencies=admin_only)
     def a_stats(request: Request):
         tracker.flush()
-        return {"counts": store.counts(), "usage_today": store.usage_totals(today(clock)),
+        try:
+            installs = store.install_counts()
+        except Exception:                         # installs table not created yet
+            installs = None
+        return {"counts": store.counts(), "installs": installs,
+                "usage_today": store.usage_totals(today(clock)),
                 "global_used": global_used["n"], "global_cap": settings.global_daily_cap,
                 "store": store.name, "auth": verifier.mode}
 
@@ -477,6 +482,8 @@ def create_app(settings, store=None, verifier=None, upstream=None, clock=time.ti
     def a_audit(request: Request, limit: int = 100):
         return {"audit": store.list_audit(min(max(1, limit), 500))}
 
+    from ping import register_ping          # anonymous install pings (see ping.py)
+    register_ping(app, settings, store, client_ip, clock)
     from demo import register_demo          # public website demo (see demo.py)
     register_demo(app, settings, upstream, client_ip, clock, admin_only=admin_only)
 
