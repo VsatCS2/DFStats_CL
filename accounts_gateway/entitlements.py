@@ -8,7 +8,15 @@ TIER_RANK = {t: i for i, t in enumerate(TIERS)}
 
 # Switches the app may read WITHOUT signing in (served by GET /v1/flags). Keep
 # this list tiny and harmless: it is public.
-PUBLIC_FLAGS = ("email_login",)
+# Page switches ("page_<name>") hide a page from the app's menu for everyone,
+# signed in or not - use them to leave out a feature you aren't sure about.
+PAGES = [("overview", "Overview"), ("profile", "Profile"), ("maps", "Maps"),
+         ("operators", "Operators"), ("matches", "Matches"), ("reds", "Reds"),
+         ("doors", "Door Codes"), ("fishing", "Fishing"), ("community", "Community"),
+         ("lookup", "Player Lookup"), ("leaderboard", "Leaderboard"), ("market", "Market"),
+         ("weapons", "Weapon Codes"), ("alerts", "Price Alerts")]
+PAGE_KEYS = tuple(f"page_{k}" for k, _ in PAGES)
+PUBLIC_FLAGS = ("email_login",) + PAGE_KEYS
 
 # Used to seed the database, and as a safe fallback if the table is empty.
 # Missing built-ins are added at startup; existing rows are never overwritten.
@@ -28,6 +36,12 @@ DEFAULT_FEATURES = [
                      "approved it. Switching it off hides the option for everyone.",
          min_tier="free", enabled=False, free_limit=None, pro_limit=None, sort=90),
 ]
+DEFAULT_FEATURES += [
+    dict(key=f"page_{k}", label=f"Page: {label}",
+         description=f"Show the {label} page in the app's menu. Switch OFF to hide it for "
+                     "everyone (no app update needed). Plan/tier settings here are ignored.",
+         min_tier="free", enabled=True, free_limit=None, pro_limit=None, sort=100 + i)
+    for i, (k, label) in enumerate(PAGES)]
 BUILTIN_KEYS = tuple(f["key"] for f in DEFAULT_FEATURES)
 
 
