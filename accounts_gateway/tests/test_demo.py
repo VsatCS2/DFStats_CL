@@ -1,3 +1,4 @@
+import json
 import sys, types
 from pathlib import Path
 
@@ -133,3 +134,61 @@ def test_status_and_kill_switch(env, monkeypatch):
     app = create_app(s, store=MemoryStore(), verifier=Verifier("https://p.supabase.co", "x" * 40), upstream=Up())
     r = TestClient(app).post("/v1/demo/lookup", json={"name": "Zed"})
     assert r.status_code == 503 and r.json()["error"] == "disabled"
+
+
+# ---------------------------------------------------------------- admin stats
+ADMIN = "a" * 40
+
+
+def make(up=None, clock=None):
+    up = up or Up()
+    s = Settings(supabase_url="https://p.supabase.co", store="memory", jwt_secret="x" * 40,
+                 admin_token=ADMIN, playerapi_url="x", playerapi_secret="y")
+    kw = {"clock": clock} if clock else {}
+    app = create_app(s, store=MemoryStore(), verifier=Verifier("https://p.supabase.co", "x" * 40), upstream=up, **kw)
+    return TestClient(app), up
+
+
+def stats(c):
+    r = c.get("/admin/api/demo-stats", headers={"Authorization": f"Bearer {ADMIN}"})
+    assert r.status_code == 200
+    return r.json()
+
+
+def test_stats_require_admin_token(env):
+    assert env.c.get("/admin/api/demo-stats").status_code in (401, 503)
+    assert env.c.get("/admin/api/demo-stats", headers={"Authorization": "Bearer nope"}).status_code in (401, 503)
+
+
+def test_stats_count_outcomes_without_names_or_addresses():
+    c, up = make()
+    post = lambda n, ip: c.post("/v1/demo/lookup", json={"name": n}, headers={"x-forwarded-for": ip})
+    post("Alpha", "1.1.1.1"); post("Alpha", "2.2.2.2")            # one fresh + one cached
+    post("<bad>", "1.1.1.1")                                       # rejected name
+    up.found = False; post("Nobody", "3.3.3.3")                    # not found
+    up.found = True
+    for n in ("B1", "B2"): post(n, "4.4.4.4")
+    post("B3", "4.4.4.4"); post("B4", "4.4.4.4")                   # 4th hits the limit
+    up.boom = True; post("Down", "5.5.5.5")
+    d = stats(c)
+    t = d["today"]
+    assert t["ok"] == 5 and t["cached"] == 1 and t["not_found"] == 1 and t["bad_name"] == 1
+    assert t["limit_hit"] == 1 and t["errors"] == 1 and t["requests"] == 9
+    assert t["visitors"] == 5 and t["visitors_ok"] == 3 and t["visitors_limited"] == 1
+    assert d["limits"] == {"per_visitor": 3, "max_attempts": 8, "daily_cap": 300}
+    raw = json.dumps(d)
+    for secret in ("Alpha", "Nobody", "1.1.1.1", "4.4.4.4"):
+        assert secret not in raw
+
+
+def test_finished_day_moves_to_history_and_is_logged(caplog):
+    now = [1_800_000_000.0]
+    c, up = make(clock=lambda: now[0])
+    c.post("/v1/demo/lookup", json={"name": "Alpha"}, headers={"x-forwarded-for": "1.1.1.1"})
+    import logging
+    with caplog.at_level(logging.INFO, logger="demo"):
+        now[0] += 86400
+        d = stats(c)
+    assert d["today"]["ok"] == 0 and len(d["days"]) == 1
+    assert d["days"][0]["ok"] == 1 and d["days"][0]["visitors"] == 1
+    assert any("demo-stats" in r.getMessage() for r in caplog.records)
