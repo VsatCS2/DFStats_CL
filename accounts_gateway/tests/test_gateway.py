@@ -513,3 +513,17 @@ class TestPageSwitches:
         assert flags["page_market"] is False and flags["page_leaderboard"] is True
         r = env.c.delete("/admin/api/features/page_market", headers=admin())
         assert r.status_code == 400                      # built-in: switch off, don't delete
+
+
+class TestDebugLogSwitch:
+    def test_admin_can_turn_http_debug_on_for_one_account(self, env):
+        assert env.c.get("/v1/me", headers=bearer(token())).json()["debug_log"] is False
+        r = env.c.patch("/admin/api/users/user-1", json={"debug_log": True}, headers=admin())
+        assert r.status_code == 200 and r.json()["debug_log"] is True
+        assert env.c.get("/v1/me", headers=bearer(token())).json()["debug_log"] is True
+        env.c.patch("/admin/api/users/user-1", json={"debug_log": False}, headers=admin())
+        assert env.c.get("/v1/me", headers=bearer(token())).json()["debug_log"] is False
+
+    def test_debug_log_must_be_a_boolean(self, env):
+        r = env.c.patch("/admin/api/users/user-1", json={"debug_log": "yes"}, headers=admin())
+        assert r.status_code == 400
