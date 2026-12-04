@@ -329,7 +329,7 @@ def create_app(settings, store=None, verifier=None, upstream=None, clock=time.ti
             raise ApiError(502, "upstream_unreachable")
         if status != 200:
             tracker.refund(claims.sub, "player_lookup")        # failed calls are free
-            extra = {"detail": json.dumps(payload)[:200]} if status in (401, 403, 429) else {}
+            extra = {"detail": json.dumps(payload)[:200]}
             raise ApiError(502, "upstream_error", status=status, **extra)
         with lock:
             cache[key] = (now, payload)
