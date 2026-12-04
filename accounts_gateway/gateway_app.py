@@ -33,7 +33,14 @@ from store import MemoryStore, SupabaseStore
 from usage import UsageTracker, today
 
 ALLOWED_PATHS = {"/player/search", "/player/get/season", "/player/get/stats",
-                 "/player/get/status", "/player/get/info"}
+                 "/player/get/status", "/player/get/info", "/player/get/profile",
+                 "/leaderboard/get",
+                 "/auction/get", "/auction/get/all", "/auction/get/many",
+                 "/mall/get", "/weapon/get/config", "/weapon/get/code"}
+# GET endpoints take one numeric path argument: {"path": "/id2uid", "arg": "123"}.
+# The match endpoints are deliberately absent (paid tier, not enabled).
+GET_PATHS = {"/id2uid", "/uid2id"}
+ARG_RE = re.compile(r"^[0-9]{1,20}$")
 ROLES = ("user", "admin")
 HERE = Path(__file__).parent
 
@@ -85,6 +92,15 @@ class HttpUpstream:
     def post(self, path, body):
         r = self.http.post(self.base + path, json=body,
                            headers=auth_headers(self.base, self.secret))
+        return self._read(r)
+
+    def get(self, path):
+        r = self.http.get(self.base + path,
+                          headers=auth_headers(self.base, self.secret))
+        return self._read(r)
+
+    @staticmethod
+    def _read(r):
         try:
             data = r.json()
         except ValueError:
@@ -255,7 +271,14 @@ def create_app(settings, store=None, verifier=None, upstream=None, clock=time.ti
         # blocking database/upstream calls below never stall other requests.
         claims, profile = authenticate(request)
         path, body = data.get("path"), data.get("body") or {}
-        if path not in ALLOWED_PATHS or not isinstance(body, dict):
+        arg = data.get("arg")
+        is_get = path in GET_PATHS
+        if is_get:
+            arg = str(arg if arg is not None else "")
+            if not ARG_RE.match(arg):
+                raise ApiError(400, "bad_argument")
+            body = {}
+        elif path not in ALLOWED_PATHS or not isinstance(body, dict):
             raise ApiError(400, "endpoint_not_allowed")
 
         ent = resolve(profile, features(), datetime.fromtimestamp(clock(), timezone.utc))
@@ -266,7 +289,7 @@ def create_app(settings, store=None, verifier=None, upstream=None, clock=time.ti
                            disabled=bool((feat or {}).get("globally_disabled")))
         limit = feat["limit"]
 
-        key = path + json.dumps(body, sort_keys=True)
+        key = path + (("/" + arg) if is_get else "") + json.dumps(body, sort_keys=True)
         now = clock()
         with lock:
             hit = cache.get(key)
@@ -299,7 +322,8 @@ def create_app(settings, store=None, verifier=None, upstream=None, clock=time.ti
             global_used["n"] += 1
 
         try:
-            status, payload = upstream.post(path, body)
+            status, payload = (upstream.get(f"{path}/{arg}") if is_get
+                               else upstream.post(path, body))
         except httpx.HTTPError:
             tracker.refund(claims.sub, "player_lookup")
             raise ApiError(502, "upstream_unreachable")
