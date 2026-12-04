@@ -241,6 +241,7 @@ def create_app(settings, store=None, verifier=None, upstream=None, clock=time.ti
                          "avatar": profile.get("avatar_url") or claims.avatar},
                 "tier": ent["tier"], "role": profile.get("role", "user"),
                 "tier_expires_at": profile.get("tier_expires_at"),
+                "debug_log": bool(profile.get("debug_log")),
                 "features": ent["features"],
                 "server_time": datetime.fromtimestamp(clock(), timezone.utc).isoformat()}
 
@@ -384,9 +385,9 @@ def create_app(settings, store=None, verifier=None, upstream=None, clock=time.ti
             elif k == "role":
                 if v not in ROLES:
                     raise ValueError(f"role must be one of {ROLES}")
-            elif k == "banned":
+            elif k in ("banned", "debug_log"):
                 if not isinstance(v, bool):
-                    raise ValueError("banned must be true or false")
+                    raise ValueError(f"{k} must be true or false")
             elif k == "tier_expires_at":
                 if v in (None, ""):
                     v = None

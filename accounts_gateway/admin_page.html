@@ -110,6 +110,7 @@
   <div class="field"><label for="dRole">Role</label><select id="dRole"><option>user</option><option>admin</option></select></div>
   <div class="field"><label><input type="checkbox" id="dBan"> Suspended (blocked from all online features)</label>
     <input type="text" id="dBanReason" placeholder="Reason (shown to the user)" maxlength="200" aria-label="Suspension reason"></div>
+  <div class="field"><label><input type="checkbox" id="dDebug"> Full HTTP debug log in this user's app (shows every request, headers and the auth token in THEIR local log - turn off when done)</label></div>
   <div class="field"><label for="dNotes">Private notes</label><textarea id="dNotes" rows="3" maxlength="500"></textarea></div>
   <div class="actions"><button class="primary" id="dSave">Save</button><button id="dCancel">Cancel</button>
     <span style="flex:1"></span><button class="danger" id="dDelete">Delete account</button></div>
@@ -183,6 +184,7 @@
     $('dSub').textContent = (u.email || '') + '  ' + u.id;
     $('dTier').value = u.tier; $('dExp').value = toLocalInput(u.tier_expires_at); $('dRole').value = u.role;
     $('dBan').checked = !!u.banned; $('dBanReason').value = u.ban_reason || ''; $('dNotes').value = u.notes || '';
+    $('dDebug').checked = !!u.debug_log;
     $('dlg').showModal();
   }
   $('dlg').addEventListener('click', (e) => { if (e.target.dataset && e.target.dataset.days) { const d = new Date(); d.setDate(d.getDate() + Number(e.target.dataset.days)); $('dExp').value = toLocalInput(d.toISOString()); $('dTier').value = 'pro'; } });
@@ -193,7 +195,9 @@
     try {
       await api('PATCH', '/users/' + encodeURIComponent(u.id), {
         tier: $('dTier').value, tier_expires_at: exp ? new Date(exp).toISOString() : null, role: $('dRole').value,
-        banned: $('dBan').checked, ban_reason: $('dBan').checked ? $('dBanReason').value : null, notes: $('dNotes').value });
+        banned: $('dBan').checked, ban_reason: $('dBan').checked ? $('dBanReason').value : null, notes: $('dNotes').value,
+        // only sent when changed, so saving still works before the SQL column exists
+        ...($('dDebug').checked !== !!u.debug_log ? { debug_log: $('dDebug').checked } : {}) });
       $('dlg').close(); toast('Saved'); loadUsers();
     } catch (e) { toast(e.message, true); }
   };

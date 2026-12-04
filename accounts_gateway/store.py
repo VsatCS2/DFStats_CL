@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-PROFILE_EDITABLE = ("tier", "tier_expires_at", "role", "banned", "ban_reason", "notes")
+PROFILE_EDITABLE = ("tier", "tier_expires_at", "role", "banned", "ban_reason", "notes", "debug_log")
 FEATURE_FIELDS = ("key", "label", "description", "min_tier", "enabled",
                   "free_limit", "pro_limit", "sort")
 _UUID = re.compile(r"^[0-9a-fA-F-]{32,36}$")
@@ -71,7 +71,7 @@ class MemoryStore:
             if p is None:
                 p = dict(id=uid, email=email, display_name=name, avatar_url=avatar,
                          provider=provider, tier="free", tier_expires_at=None,
-                         role="user", banned=False, ban_reason=None, notes=None,
+                         role="user", banned=False, ban_reason=None, notes=None, debug_log=False,
                          created_at=iso_now(), last_seen_at=None)
                 self.profiles[uid] = p
             return dict(p)
