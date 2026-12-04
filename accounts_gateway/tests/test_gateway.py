@@ -286,7 +286,8 @@ class TestLookup:
 class TestFlagsAndBuiltins:
     def test_flags_are_public_and_default_off(self, env):
         r = env.c.get("/v1/flags")                              # no token
-        assert r.status_code == 200 and r.json() == {"flags": {"email_login": False}}
+        assert r.status_code == 200 and r.json()["flags"]["email_login"] is False
+        assert all(r.json()["flags"][f"page_{k}"] is True for k in ("overview", "market", "weapons"))
         assert "max-age" in r.headers["cache-control"]
 
     def test_admin_switch_turns_email_login_on_and_off(self, env):
@@ -299,7 +300,9 @@ class TestFlagsAndBuiltins:
 
     def test_flags_expose_nothing_else(self, env):
         env.c.put("/admin/api/features/secret_beta", headers=admin(), json=dict(label="x", min_tier="pro", enabled=True))
-        assert list(env.c.get("/v1/flags").json()["flags"]) == ["email_login"]
+        from entitlements import PUBLIC_FLAGS
+        assert list(env.c.get("/v1/flags").json()["flags"]) == list(PUBLIC_FLAGS)
+        assert "secret_beta" not in env.c.get("/v1/flags").json()["flags"]
 
     def test_missing_switch_means_off(self, env):
         env.store.features.pop("email_login", None)
@@ -498,3 +501,15 @@ class TestExtraEndpoints:
         for a in ("1", "1", "2"):
             env.c.post("/v1/call", json={"path": "/uid2id", "arg": a}, headers=self.H())
         assert [c[0] for c in env.up.calls] == ["/uid2id/1", "/uid2id/2"]
+
+
+class TestPageSwitches:
+    def test_every_page_has_a_builtin_switch_that_hides_it(self, env):
+        feats = {f["key"] for f in env.c.get("/admin/api/features", headers=admin()).json()["features"]}
+        assert {"page_leaderboard", "page_market", "page_weapons", "page_overview"} <= feats
+        env.c.put("/admin/api/features/page_market", headers=admin(),
+                  json=dict(label="Page: Market", min_tier="free", enabled=False))
+        flags = env.c.get("/v1/flags").json()["flags"]
+        assert flags["page_market"] is False and flags["page_leaderboard"] is True
+        r = env.c.delete("/admin/api/features/page_market", headers=admin())
+        assert r.status_code == 400                      # built-in: switch off, don't delete
