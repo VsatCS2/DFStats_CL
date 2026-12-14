@@ -1,5 +1,8 @@
 """Public "try it" player lookup for the website (POST /v1/demo/lookup).
 
+Accepts a player name or a numeric UID; a UID is converted via /uid2id before
+the player search.
+
 No sign-in, so it is locked down hard:
   * 3 successful lookups per visitor address per UTC day (DEMO_PER_IP), plus a
     separate cap on total attempts so typos can't be used to hammer the API
@@ -40,8 +43,8 @@ SOL_MODES = ({}, {"game_mode": 1, "game_rule": 4})
 NAME_RE = re.compile(r"^[\w .\-\[\]]{2,24}$", re.UNICODE)
 DEFAULT_ORIGINS = "https://deltaforcetracker.com,https://www.deltaforcetracker.com"
 MESSAGES = {
-    "bad_name": "Enter a player name of 2 to 24 characters.",
-    "not_found": "No player found with that name. Check the spelling and try again.",
+    "bad_name": "Enter a player name or UID of 2 to 24 characters.",
+    "not_found": "No player found with that name or UID. Check the spelling and try again.",
     "no_stats": "That player was found, but their career stats aren't available.",
     "limit": "You've used all your free demo lookups for today. Come back tomorrow, or download DF Tracker for more.",
     "busy": "The demo is busy right now. Please try again later.",
@@ -221,17 +224,39 @@ def register_demo(app, settings, upstream, client_ip, clock=time.time, admin_onl
             state["global"] += 1
 
         try:
-            status, payload = upstream.post("/player/search", {"search_player_nick": name})
-            players = (payload or {}).get("player_info") if status == 200 and _ok(payload) else None
-            if status != 200:
-                log.error("demo: /player/search returned HTTP %s: %s", status, json.dumps(payload)[:300])
-                note("errors")
-                return err(request, 502, "unavailable", left)
-            if not players:
+            info = None
+            if name.isdigit():
+                # A numeric input is a WW UID. Convert it to the searchable
+                # player id with /uid2id (NOT /id2uid, which returns a
+                # region-prefixed uid that /player/search rejects), then fall
+                # back to treating the input as a raw id.
+                st, data = upstream.get("/uid2id/" + name)
+                sid = str((data or {}).get("id") or "") if st == 200 and isinstance(data, dict) else ""
+                if sid:
+                    st, payload = upstream.post("/player/search", {"search_player_id_str": sid})
+                    if st == 200 and _ok(payload) and (payload or {}).get("player_info"):
+                        info = (payload or {}).get("player_info")[0]
+                if info is None:
+                    for body in ({"search_player_id_str": name}, {"search_player_id": _i(name)}):
+                        st, payload = upstream.post("/player/search", body)
+                        if st == 200 and _ok(payload) and (payload or {}).get("player_info"):
+                            info = (payload or {}).get("player_info")[0]
+                            break
+            else:
+                status, payload = upstream.post("/player/search", {"search_player_nick": name})
+                players = (payload or {}).get("player_info") if status == 200 and _ok(payload) else None
+                if status != 200:
+                    log.error("demo: /player/search returned HTTP %s: %s", status, json.dumps(payload)[:300])
+                    note("errors")
+                    return err(request, 502, "unavailable", left)
+                if not players:
+                    note("not_found")
+                    return err(request, 404, "not_found", left)
+                info = next((p for p in players
+                             if str(p.get("nick_name") or "").lower() == name.lower()), players[0])
+            if info is None:
                 note("not_found")
                 return err(request, 404, "not_found", left)
-            info = next((p for p in players
-                         if str(p.get("nick_name") or "").lower() == name.lower()), players[0])
             pid = _i(info.get("player_id"))
             career = None
             for mode in SOL_MODES:
