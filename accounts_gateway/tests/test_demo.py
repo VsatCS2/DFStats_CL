@@ -18,6 +18,14 @@ class Up:
     def __init__(self):
         self.calls, self.found, self.stats, self.boom = [], True, True, False
 
+    def get(self, path):
+        self.calls.append(path)
+        if self.boom:
+            raise httpx.ConnectError("down")
+        if path.startswith("/uid2id/"):
+            return 200, {"id": "77"}
+        return 404, {}
+
     def post(self, path, body):
         self.calls.append(path)
         if self.boom:
@@ -25,8 +33,9 @@ class Up:
         if path == "/player/search":
             if not self.found:
                 return 200, {"result": 0, "player_info": []}
+            nick = str(body.get("search_player_nick") or body.get("search_player_id_str") or "Player")
             return 200, {"result": 0, "player_info": [
-                {"player_id": "77", "nick_name": body["search_player_nick"], "level": 60, "season_lvl": 50}]}
+                {"player_id": "77", "nick_name": nick, "level": 60, "season_lvl": 50}]}
         if not self.stats:
             return 200, {"result": 0, "sol_data": {}}
         return 200, {"result": 0, "kd": 2.5, "sol_data": {
@@ -65,6 +74,12 @@ def test_three_per_ip_then_blocked_and_other_ip_unaffected(env):
     r = go(env, "P9")
     assert r.status_code == 429 and r.json()["error"] == "limit" and r.json()["remaining"] == 0
     assert go(env, "P9", ip="2.2.2.2").status_code == 200
+
+
+def test_uid_lookup_converts_via_uid2id(env):
+    r = go(env, "18825312544966273413")
+    assert r.status_code == 200 and r.json()["ok"] and r.json()["remaining"] == 2
+    assert any(c.startswith("/uid2id/") for c in env.up.calls)   # UID path, not a nick search
 
 
 def test_cached_name_costs_no_api_call_but_still_counts_for_visitor(env):
